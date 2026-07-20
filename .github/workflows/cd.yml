@@ -1,0 +1,99 @@
+name: CD Pipeline
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+
+env:
+  DOCKER_REGISTRY: ${{ secrets.DOCKER_REGISTRY }}
+  IMAGE_TAG: ${{ github.ref_name }}
+  K8S_NAMESPACE: enterprise-platform
+
+jobs:
+  build-and-push:
+    name: Build & Push Images
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        service: [api, celery-worker, celery-beat]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Login to Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.DOCKER_REGISTRY }}
+          username: ${{ secrets.DOCKER_USERNAME }}
+          password: ${{ secrets.DOCKER_PASSWORD }}
+
+      - name: Build and push
+        uses: docker/build-push-action@v5
+        with:
+          context: .
+          file: Dockerfile.${{ matrix.service != 'api' && matrix.service || 'api' | replace('api', 'Dockerfile') }}
+          push: true
+          tags: |
+            ${{ env.DOCKER_REGISTRY }}/platform-${{ matrix.service }}:${{ env.IMAGE_TAG }}
+            ${{ env.DOCKER_REGISTRY }}/platform-${{ matrix.service }}:latest
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+  deploy-staging:
+    name: Deploy to Staging
+    needs: build-and-push
+    runs-on: ubuntu-latest
+    environment: staging
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure kubectl
+        uses: azure/k8s-set-context@v4
+        with:
+          kubeconfig: ${{ secrets.KUBE_CONFIG_STAGING }}
+
+      - name: Deploy to staging
+        run: |
+          sed -i "s|\${DOCKER_REGISTRY}|${{ env.DOCKER_REGISTRY }}|g" k8s/deployment.yaml
+          sed -i "s|\${IMAGE_TAG}|${{ env.IMAGE_TAG }}|g" k8s/deployment.yaml
+          kubectl apply -f k8s/namespace.yaml
+          kubectl apply -f k8s/configmap.yaml
+          kubectl apply -f k8s/secrets.yaml
+          kubectl apply -f k8s/deployment.yaml
+          kubectl apply -f k8s/service.yaml
+          kubectl apply -f k8s/hpa.yaml
+          kubectl rollout status deployment/platform-api -n ${{ env.K8S_NAMESPACE }} --timeout=300s
+
+  deploy-production:
+    name: Deploy to Production
+    needs: deploy-staging
+    runs-on: ubuntu-latest
+    environment:
+      name: production
+      url: https://api.enterprise.com
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure kubectl
+        uses: azure/k8s-set-context@v4
+        with:
+          kubeconfig: ${{ secrets.KUBE_CONFIG_PRODUCTION }}
+
+      - name: Canary deployment
+        run: |
+          echo "Running canary deployment..."
+          kubectl set image deployment/platform-api \
+            -n ${{ env.K8S_NAMESPACE }} \
+            api=${{ env.DOCKER_REGISTRY }}/platform-api:${{ env.IMAGE_TAG }}
+          kubectl rollout status deployment/platform-api \
+            -n ${{ env.K8S_NAMESPACE }} --timeout=300s
+
+      - name: Post-deploy health check
+        run: |
+          sleep 30
+          kubectl run health-check --rm -it --restart=Never \
+            --image=curlimages/curl -- \
+            curl -f http://platform-api-service:8000/health

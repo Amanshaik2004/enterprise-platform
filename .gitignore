@@ -1,0 +1,63 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+dist/
+build/
+*.egg
+.eggs/
+
+# Environments
+.env
+.venv
+venv/
+env/
+virtualenv/
+
+# IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+
+# Testing
+.coverage
+htmlcov/
+.pytest_cache/
+.cache/
+
+# Logs
+*.log
+/var/log/
+
+# Database
+*.db
+*.sqlite3
+
+# Docker
+.docker/
+docker-compose.override.yml
+
+# Kubernetes
+k8s/**/secrets.yaml
+k8s/**/*secret*.yaml
+
+# Monitoring
+prometheus/data/
+grafana/data/
+elk/data/
+
+# Storage
+/data/storage/
+/data/backup/
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Secrets
+*.pem
+*.key
+*.cert
+secrets/

@@ -1,0 +1,48 @@
+groups:
+  - name: platform-alerts
+    interval: 30s
+    rules:
+      - alert: HighErrorRate
+        expr: rate(http_requests_total{status_code=~"5.."}[5m]) > 0.05
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "High error rate on {{ $labels.instance }}"
+          description: "Error rate is {{ $value | humanizePercentage }} for the last 5 minutes"
+
+      - alert: HighResponseTime
+        expr: histogram_quantile(0.95, rate(http_request_duration_seconds_bucket[5m])) > 2
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "High response time on {{ $labels.instance }}"
+          description: "P95 response time is {{ $value }}s"
+
+      - alert: ServiceDown
+        expr: up == 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Service {{ $labels.instance }} is down"
+          description: "Service has been unreachable for 1 minute"
+
+      - alert: HighActiveRequests
+        expr: http_active_requests > 100
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: "High active requests on {{ $labels.instance }}"
+          description: "Active requests: {{ $value }}"
+
+      - alert: DatabaseConnectionPoolExhausted
+        expr: db_connections_in_use / db_connections_max > 0.8
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Database connection pool nearly exhausted"
+          description: "Connection pool usage at {{ $value | humanizePercentage }}"

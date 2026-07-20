@@ -1,0 +1,48 @@
+{
+  "title": "Platform API Overview",
+  "uid": "platform-api-overview",
+  "version": 1,
+  "timezone": "utc",
+  "panels": [
+    {
+      "title": "Request Rate",
+      "type": "graph",
+      "targets": [
+        {
+          "expr": "rate(http_requests_total[5m])",
+          "legendFormat": "{{method}} {{path}}"
+        }
+      ]
+    },
+    {
+      "title": "Error Rate",
+      "type": "graph",
+      "targets": [
+        {
+          "expr": "rate(http_requests_total{status_code=~\"5..\"}[5m])",
+          "legendFormat": "{{status_code}}"
+        }
+      ]
+    },
+    {
+      "title": "Response Time (P95)",
+      "type": "graph",
+      "targets": [
+        {
+          "expr": "histogram_quantile(0.95, rate(http_request_duration_seconds_bucket[5m]))",
+          "legendFormat": "{{method}} {{path}}"
+        }
+      ]
+    },
+    {
+      "title": "Active Requests",
+      "type": "graph",
+      "targets": [
+        {
+          "expr": "http_active_requests",
+          "legendFormat": "{{method}}"
+        }
+      ]
+    }
+  ]
+}

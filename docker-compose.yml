@@ -1,0 +1,211 @@
+version: "3.9"
+
+x-shared: &shared
+  env_file: .env
+  networks:
+    - platform-net
+  restart: unless-stopped
+
+services:
+  # ============================================================================
+  # Database
+  # ============================================================================
+  mysql:
+    image: mysql:8.0
+    <<: *shared
+    container_name: platform-mysql
+    ports:
+      - "3306:3306"
+    environment:
+      MYSQL_ROOT_PASSWORD: ${DB_PASSWORD:-platform_secret}
+      MYSQL_DATABASE: ${DB_DATABASE:-enterprise_platform}
+      MYSQL_USER: ${DB_USER:-platform}
+      MYSQL_PASSWORD: ${DB_PASSWORD:-platform_secret}
+    volumes:
+      - mysql-data:/var/lib/mysql
+      - ./scripts/init-mysql.sql:/docker-entrypoint-initdb.d/init.sql
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # ============================================================================
+  # Cache & Queue
+  # ============================================================================
+  redis:
+    image: redis:7-alpine
+    <<: *shared
+    container_name: platform-redis
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # ============================================================================
+  # API Server
+  # ============================================================================
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    <<: *shared
+    container_name: platform-api
+    ports:
+      - "8000:8000"
+    depends_on:
+      mysql:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    volumes:
+      - storage-data:/data/storage
+      - ./:/app
+    command: >
+      uvicorn app.main:app --host 0.0.0.0 --port 8000
+      --workers ${API_WORKERS:-4}
+      --limit-max-requests 10000
+      --timeout-keep-alive 65
+      --log-level ${LOG_LEVEL:-info}
+
+  # ============================================================================
+  # Background Workers
+  # ============================================================================
+  celery-worker:
+    build:
+      context: .
+      dockerfile: Dockerfile.celery
+    <<: *shared
+    container_name: platform-celery-worker
+    depends_on:
+      mysql:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    volumes:
+      - ./:/app
+    command: >
+      celery -A app.workers.celery_app worker
+      --loglevel=${LOG_LEVEL:-info}
+      --concurrency=${CELERY_WORKER_CONCURRENCY:-4}
+      --max-tasks-per-child=1000
+
+  celery-beat:
+    build:
+      context: .
+      dockerfile: Dockerfile.celerybeat
+    <<: *shared
+    container_name: platform-celery-beat
+    depends_on:
+      mysql:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    volumes:
+      - ./:/app
+    command: >
+      celery -A app.workers.celery_app beat
+      --loglevel=${LOG_LEVEL:-info}
+      --schedule=/tmp/celerybeat-schedule
+
+  # ============================================================================
+  # Monitoring
+  # ============================================================================
+  prometheus:
+    image: prom/prometheus:v2.51.0
+    <<: *shared
+    container_name: platform-prometheus
+    ports:
+      - "9090:9090"
+    volumes:
+      - ./prometheus/prometheus.yml:/etc/prometheus/prometheus.yml
+      - prometheus-data:/prometheus
+    command:
+      - "--config.file=/etc/prometheus/prometheus.yml"
+      - "--storage.tsdb.path=/prometheus"
+      - "--storage.tsdb.retention.time=30d"
+
+  grafana:
+    image: grafana/grafana:10.4.0
+    <<: *shared
+    container_name: platform-grafana
+    ports:
+      - "3000:3000"
+    environment:
+      - GF_SECURITY_ADMIN_PASSWORD=${GRAFANA_PASSWORD:-admin}
+      - GF_INSTALL_PLUGINS=
+    volumes:
+      - ./grafana/dashboards:/etc/grafana/provisioning/dashboards
+      - ./grafana/datasources:/etc/grafana/provisioning/datasources
+      - grafana-data:/var/lib/grafana
+
+  # ============================================================================
+  # Logging (ELK)
+  # ============================================================================
+  elasticsearch:
+    image: docker.elastic.co/elasticsearch/elasticsearch:8.13.0
+    <<: *shared
+    container_name: platform-elasticsearch
+    ports:
+      - "9200:9200"
+    environment:
+      - discovery.type=single-node
+      - xpack.security.enabled=false
+      - ES_JAVA_OPTS=-Xms1g -Xmx1g
+    volumes:
+      - elasticsearch-data:/usr/share/elasticsearch/data
+
+  logstash:
+    image: docker.elastic.co/logstash/logstash:8.13.0
+    <<: *shared
+    container_name: platform-logstash
+    ports:
+      - "5000:5000"
+    volumes:
+      - ./elk/logstash.conf:/usr/share/logstash/pipeline/logstash.conf
+      - ./elk/logstash.yml:/usr/share/logstash/config/logstash.yml
+    depends_on:
+      - elasticsearch
+
+  kibana:
+    image: docker.elastic.co/kibana/kibana:8.13.0
+    <<: *shared
+    container_name: platform-kibana
+    ports:
+      - "5601:5601"
+    environment:
+      - ELASTICSEARCH_HOSTS=http://elasticsearch:9200
+    depends_on:
+      - elasticsearch
+
+  # ============================================================================
+  # Tracing
+  # ============================================================================
+  jaeger:
+    image: jaegertracing/all-in-one:1.57
+    <<: *shared
+    container_name: platform-jaeger
+    ports:
+      - "4317:4317"
+      - "4318:4318"
+      - "16686:16686"
+    environment:
+      - COLLECTOR_OTLP_ENABLED=true
+
+volumes:
+  mysql-data:
+  redis-data:
+  storage-data:
+  prometheus-data:
+  grafana-data:
+  elasticsearch-data:
+
+networks:
+  platform-net:
+    name: platform-network
+    driver: bridge
